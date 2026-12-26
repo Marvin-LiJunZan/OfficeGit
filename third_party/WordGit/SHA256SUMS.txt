@@ -1,0 +1,2 @@
+02926164afd20ed371efbbbfeb31f730ff7e57f7a1f11b901ec7f4f2b2fe2db0  WordGit-0.15.2-Setup.exe
+0cc42762558782d01ebdb01cbed8b4f8835f9cf33ba4cd7914da4c2f7fe32b14  WordGit-0.15.2-source.zip
