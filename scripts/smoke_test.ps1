@@ -26,7 +26,9 @@ foreach ($progId in @('PPTGit.Connect', 'PPTGit.HistoryPane', 'ExcelGit.Connect'
 }
 
 }
-$tmpDir = Join-Path $env:TEMP ('officegit_smoke_' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+# Runner TEMP may contain an 8.3 alias. Use the same full path for Git and OfficeGit.
+$tempRoot = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
+$tmpDir = Join-Path ([IO.Path]::GetFullPath($tempRoot)) ('officegit_smoke_' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
 
 function Write-ZipEntries([string]$ZipPath, [hashtable]$Entries) {
@@ -86,10 +88,20 @@ try {
     Write-ZipEntries $doc @{ 'word/document.xml' = '<document><body><p><r><t>草稿</t></r></p></body></document>' }
     Set-Content (Join-Path $repo 'other.txt') 'do not commit'
     git -C $repo add -- other.txt
-    New-Item -ItemType Directory -Force $env:OFFICEGIT_HOME | Out-Null
-    Set-Content (Join-Path $env:OFFICEGIT_HOME 'repo_modes.tsv') "$doc`tproject" -Encoding UTF8
+    # Exercise the same mode selection code as the add-in, including path normalization.
+    $engine = Join-Path (Split-Path -Parent $cli) 'OfficeGit.dll'
+    [void][Reflection.Assembly]::LoadFrom($engine)
+    [OfficeGit.GitEngine]::SetPreferredMode($doc, [OfficeGit.RepoTrackingMode]::ProjectRepo)
+    $workspace = [OfficeGit.GitEngine]::ResolveWorkspace($doc)
+    if ($workspace.Mode -ne [OfficeGit.RepoTrackingMode]::ProjectRepo -or $workspace.TrackedDocRelPath -ne 'draft.docx') {
+        throw "Project mode was not selected for $doc (actual root $($workspace.ActiveRepoRoot))"
+    }
     & $cli commit $doc '初稿'
-    if ($LASTEXITCODE -or (git -C $repo ls-tree --name-only HEAD) -ne 'draft.docx') { throw 'Wrong snapshot contents' }
+    if ($LASTEXITCODE) { throw 'Initial DOCX commit failed' }
+    $tracked = @(git -C $repo ls-tree --name-only HEAD)
+    if ($LASTEXITCODE -or $tracked.Count -ne 1 -or $tracked[0] -ne 'draft.docx') {
+        throw "Wrong snapshot contents: $($tracked -join ', ')"
+    }
     Write-ZipEntries $doc @{ 'word/document.xml' = '<document><body><p><r><t>定稿</t></r></p></body></document>' }
     $updated = & $cli commit $doc
     if ($LASTEXITCODE -or $updated -notmatch '修改 1 处') { throw "DOCX diff failed $updated" }
