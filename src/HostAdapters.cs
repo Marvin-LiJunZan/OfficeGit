@@ -72,6 +72,43 @@ namespace OfficeGit
         }
     }
 
+    internal static class DocumentReplacement
+    {
+        public static void Run(IOfficeHostAdapter host, string path, Action close, Action<string> mutate, Action reopen)
+        {
+            if (!host.SaveActiveDocument() || !String.Equals(host.GetActiveDocumentPath(), path, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("当前文档只读、未保存成功或路径已改变，操作已取消。");
+            string backup = path + "." + Guid.NewGuid().ToString("N") + ".officegit.bak";
+            File.Copy(path, backup, false);
+            bool closed = false, changed = false;
+            try
+            {
+                ComRetry.Invoke(() => {
+                    if (!String.Equals(host.GetActiveDocumentPath(), path, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("当前文档已切换。");
+                    close();
+                });
+                closed = true;
+                Thread.Sleep(120);
+                using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                mutate(path);
+                changed = true;
+                ComRetry.Invoke(reopen);
+            }
+            catch (Exception ex)
+            {
+                // Never overwrite a successful Git operation just because Office failed to reopen.
+                if (closed && !changed)
+                {
+                    try { ComRetry.Invoke(reopen); } catch (Exception) { }
+                }
+                throw new IOException((changed ? "已写入版本，但重新打开失败。" : "操作未完成。") +
+                    ex.Message + Environment.NewLine + "原稿备份：" + backup, ex);
+            }
+            try { File.Delete(backup); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
     // ==================== 1. PowerPoint Host Adapter ====================
     public sealed class PowerPointHostAdapter : IOfficeHostAdapter
     {
@@ -134,8 +171,9 @@ namespace OfficeGit
                 dynamic pres = app.ActivePresentation;
                 string path = Convert.ToString(pres.Path);
                 if (String.IsNullOrEmpty(path)) return false;
-                pres.Save();
-                return true;
+                if (Convert.ToBoolean(pres.ReadOnly)) return false;
+                if (!Convert.ToBoolean(pres.Saved)) pres.Save();
+                return Convert.ToBoolean(pres.Saved);
             }, false);
         }
 
@@ -151,47 +189,23 @@ namespace OfficeGit
                 return Convert.ToInt32(app.ActiveWindow.View.Slide.SlideIndex);
             }, 1);
 
-            SaveActiveDocument();
-            string backupFile = fullPath + ".officegit.bak";
-            File.Copy(fullPath, backupFile, true);
-
-            try
+            DocumentReplacement.Run(this, fullPath, () =>
             {
-                ComRetry.Invoke(() =>
-                {
-                    dynamic app = appObj;
-                    dynamic pres = app.ActivePresentation;
-                    pres.Saved = -1; // msoTrue
-                    pres.Close();
-                });
-
-                Thread.Sleep(120);
-                closedFileMutator(fullPath);
-
-                ComRetry.Invoke(() =>
-                {
-                    dynamic app = appObj;
-                    dynamic reopened = app.Presentations.Open(fullPath, 0, 0, -1);
-                    int count = Convert.ToInt32(reopened.Slides.Count);
-                    if (count > 0)
-                    {
-                        int target = Math.Max(1, Math.Min(count, savedSlideIndex));
-                        app.ActiveWindow.View.GotoSlide(target);
-                    }
-                });
-
-                try { File.Delete(backupFile); } catch (Exception) { }
-            }
-            catch (Exception)
+                dynamic app = appObj;
+                dynamic pres = app.ActivePresentation;
+                if (!Convert.ToBoolean(pres.Saved)) throw new IOException("文档仍有未保存的修改。");
+                pres.Close();
+            }, closedFileMutator, () =>
             {
-                if (File.Exists(backupFile))
+                dynamic app = appObj;
+                dynamic reopened = app.Presentations.Open(fullPath, 0, 0, -1);
+                int count = Convert.ToInt32(reopened.Slides.Count);
+                if (count > 0)
                 {
-                    try { File.Copy(backupFile, fullPath, true); } catch (Exception) { }
-                    try { dynamic app = appObj; app.Presentations.Open(fullPath, 0, 0, -1); } catch (Exception) { }
-                    try { File.Delete(backupFile); } catch (Exception) { }
+                    int target = Math.Max(1, Math.Min(count, savedSlideIndex));
+                    app.ActiveWindow.View.GotoSlide(target);
                 }
-                throw;
-            }
+            });
         }
 
         public bool JumpToTarget(string jumpTarget)
@@ -274,8 +288,9 @@ namespace OfficeGit
                 dynamic app = appObj;
                 dynamic wb = app.ActiveWorkbook;
                 if (wb == null || String.IsNullOrEmpty(Convert.ToString(wb.Path))) return false;
-                wb.Save();
-                return true;
+                if (Convert.ToBoolean(wb.ReadOnly)) return false;
+                if (!Convert.ToBoolean(wb.Saved)) wb.Save();
+                return Convert.ToBoolean(wb.Saved);
             }, false);
         }
 
@@ -291,44 +306,21 @@ namespace OfficeGit
                 return Convert.ToString(app.ActiveSheet.Name);
             }, "");
 
-            SaveActiveDocument();
-            string backupFile = fullPath + ".officegit.bak";
-            File.Copy(fullPath, backupFile, true);
-
-            try
+            DocumentReplacement.Run(this, fullPath, () =>
             {
-                ComRetry.Invoke(() =>
-                {
-                    dynamic app = appObj;
-                    dynamic wb = app.ActiveWorkbook;
-                    wb.Close(false);
-                });
-
-                Thread.Sleep(120);
-                closedFileMutator(fullPath);
-
-                ComRetry.Invoke(() =>
-                {
-                    dynamic app = appObj;
-                    dynamic reopened = app.Workbooks.Open(fullPath);
-                    if (!String.IsNullOrEmpty(savedSheet))
-                    {
-                        try { reopened.Worksheets[savedSheet].Activate(); } catch (Exception) { }
-                    }
-                });
-
-                try { File.Delete(backupFile); } catch (Exception) { }
-            }
-            catch (Exception)
+                dynamic app = appObj;
+                dynamic wb = app.ActiveWorkbook;
+                if (!Convert.ToBoolean(wb.Saved)) throw new IOException("文档仍有未保存的修改。");
+                wb.Close(false);
+            }, closedFileMutator, () =>
             {
-                if (File.Exists(backupFile))
+                dynamic app = appObj;
+                dynamic reopened = app.Workbooks.Open(fullPath);
+                if (!String.IsNullOrEmpty(savedSheet))
                 {
-                    try { File.Copy(backupFile, fullPath, true); } catch (Exception) { }
-                    try { dynamic app = appObj; app.Workbooks.Open(fullPath); } catch (Exception) { }
-                    try { File.Delete(backupFile); } catch (Exception) { }
+                    try { reopened.Worksheets[savedSheet].Activate(); } catch (Exception) { }
                 }
-                throw;
-            }
+            });
         }
 
         public bool JumpToTarget(string jumpTarget)
@@ -415,8 +407,9 @@ namespace OfficeGit
                 dynamic app = appObj;
                 dynamic doc = app.ActiveDocument;
                 if (doc == null || String.IsNullOrEmpty(Convert.ToString(doc.Path))) return false;
-                doc.Save();
-                return true;
+                if (Convert.ToBoolean(doc.ReadOnly)) return false;
+                if (!Convert.ToBoolean(doc.Saved)) doc.Save();
+                return Convert.ToBoolean(doc.Saved);
             }, false);
         }
 
@@ -432,45 +425,21 @@ namespace OfficeGit
                 return Convert.ToString(app.ActivePage.Name);
             }, "");
 
-            SaveActiveDocument();
-            string backupFile = fullPath + ".officegit.bak";
-            File.Copy(fullPath, backupFile, true);
-
-            try
+            DocumentReplacement.Run(this, fullPath, () =>
             {
-                ComRetry.Invoke(() =>
-                {
-                    dynamic app = appObj;
-                    dynamic doc = app.ActiveDocument;
-                    doc.Saved = true;
-                    doc.Close();
-                });
-
-                Thread.Sleep(120);
-                closedFileMutator(fullPath);
-
-                ComRetry.Invoke(() =>
-                {
-                    dynamic app = appObj;
-                    dynamic reopened = app.Documents.Open(fullPath);
-                    if (!String.IsNullOrEmpty(savedPage))
-                    {
-                        try { app.ActiveWindow.Page = reopened.Pages.Item[savedPage]; } catch (Exception) { }
-                    }
-                });
-
-                try { File.Delete(backupFile); } catch (Exception) { }
-            }
-            catch (Exception)
+                dynamic app = appObj;
+                dynamic doc = app.ActiveDocument;
+                if (!Convert.ToBoolean(doc.Saved)) throw new IOException("文档仍有未保存的修改。");
+                doc.Close();
+            }, closedFileMutator, () =>
             {
-                if (File.Exists(backupFile))
+                dynamic app = appObj;
+                dynamic reopened = app.Documents.Open(fullPath);
+                if (!String.IsNullOrEmpty(savedPage))
                 {
-                    try { File.Copy(backupFile, fullPath, true); } catch (Exception) { }
-                    try { dynamic app = appObj; app.Documents.Open(fullPath); } catch (Exception) { }
-                    try { File.Delete(backupFile); } catch (Exception) { }
+                    try { app.ActiveWindow.Page = reopened.Pages.Item[savedPage]; } catch (Exception) { }
                 }
-                throw;
-            }
+            });
         }
 
         public bool JumpToTarget(string jumpTarget)
@@ -566,8 +535,9 @@ namespace OfficeGit
                 if ((int)app.Documents.Count == 0) return false;
                 dynamic doc = app.ActiveDocument;
                 if (doc == null || String.IsNullOrEmpty(Convert.ToString(doc.Path))) return false;
-                doc.Save();
-                return true;
+                if (Convert.ToBoolean(doc.ReadOnly)) return false;
+                if (!Convert.ToBoolean(doc.Saved)) doc.Save();
+                return Convert.ToBoolean(doc.Saved);
             }, false);
         }
 
@@ -583,47 +553,24 @@ namespace OfficeGit
                 return Convert.ToInt32(app.Selection.Start);
             }, 0);
 
-            SaveActiveDocument();
-            string backupFile = fullPath + ".officegit.bak";
-            File.Copy(fullPath, backupFile, true);
-
-            try
+            DocumentReplacement.Run(this, fullPath, () =>
             {
-                ComRetry.Invoke(() =>
-                {
-                    dynamic app = appObj;
-                    dynamic doc = app.ActiveDocument;
-                    doc.Close(0); // wdDoNotSaveChanges (already saved)
-                });
-
-                Thread.Sleep(120);
-                closedFileMutator(fullPath);
-
-                ComRetry.Invoke(() =>
-                {
-                    dynamic app = appObj;
-                    dynamic reopened = app.Documents.Open(fullPath);
-                    try
-                    {
-                        int maxEnd = Convert.ToInt32(reopened.Content.End);
-                        int pos = Math.Max(0, Math.Min(maxEnd - 1, savedStart));
-                        reopened.Range(pos, pos).Select();
-                    }
-                    catch (Exception) { }
-                });
-
-                try { File.Delete(backupFile); } catch (Exception) { }
-            }
-            catch (Exception)
+                dynamic app = appObj;
+                dynamic doc = app.ActiveDocument;
+                if (!Convert.ToBoolean(doc.Saved)) throw new IOException("文档仍有未保存的修改。");
+                doc.Close(0); // wdDoNotSaveChanges (already saved)
+            }, closedFileMutator, () =>
             {
-                if (File.Exists(backupFile))
+                dynamic app = appObj;
+                dynamic reopened = app.Documents.Open(fullPath);
+                try
                 {
-                    try { File.Copy(backupFile, fullPath, true); } catch (Exception) { }
-                    try { dynamic app = appObj; app.Documents.Open(fullPath); } catch (Exception) { }
-                    try { File.Delete(backupFile); } catch (Exception) { }
+                    int maxEnd = Convert.ToInt32(reopened.Content.End);
+                    int pos = Math.Max(0, Math.Min(maxEnd - 1, savedStart));
+                    reopened.Range(pos, pos).Select();
                 }
-                throw;
-            }
+                catch (Exception) { }
+            });
         }
 
         public bool JumpToTarget(string jumpTarget)

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace OfficeGit
@@ -337,6 +338,11 @@ namespace OfficeGit
         private ListBox commitsList;
         private List<GitCommitEntry> loadedCommits = new List<GitCommitEntry>();
 
+        private string historyPath;
+        private GitWorkspaceInfo historyWorkspace;
+        private bool updatingList;
+        private Button previewBtn;
+        private Button undoBtn;
         private Button diffBtn;
         private Button restoreBtn;
         private Button exportBtn;
@@ -511,26 +517,36 @@ namespace OfficeGit
                 Height = 22,
                 Font = WarmPaperTheme.FontBold(8.75f),
                 ForeColor = WarmPaperTheme.Ink,
-                Text = "  历史版本图谱 (Commit Graph)"
+                Text = "  版本历史  ·  按住 Ctrl 选两版对比"
             };
 
-            var histActionBar = new Panel { Dock = DockStyle.Bottom, Height = 38, BackColor = WarmPaperTheme.Canvas };
-            diffBtn = WarmPaperTheme.MakeButton("语义对比 Diff", false);
-            diffBtn.SetBounds(4, 4, 112, 30);
+            var histActionBar = new TableLayoutPanel {
+                Dock = DockStyle.Bottom, Height = 76, ColumnCount = 3, RowCount = 2,
+                BackColor = WarmPaperTheme.Canvas
+            };
+            for (int i = 0; i < 3; i++) histActionBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f/3));
+            for (int i = 0; i < 2; i++) histActionBar.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            previewBtn = WarmPaperTheme.MakeButton("只读预览", false);
+            previewBtn.Click += (s, e) => DoPreviewSelected();
+            diffBtn = WarmPaperTheme.MakeButton("对比当前稿", true);
             diffBtn.Click += (s, e) => DoOpenDiffDialog();
-
-            restoreBtn = WarmPaperTheme.MakeButton("回滚到此版", false);
-            restoreBtn.SetBounds(122, 4, 110, 30);
-            restoreBtn.Click += (s, e) => DoRestoreSelected();
-
-            exportBtn = WarmPaperTheme.MakeButton("导出副本", false);
-            exportBtn.SetBounds(238, 4, 104, 30);
+            exportBtn = WarmPaperTheme.MakeButton("另存旧版", false);
             exportBtn.Click += (s, e) => DoExportSelected();
-            histActionBar.Controls.AddRange(new Control[] { diffBtn, restoreBtn, exportBtn });
+            restoreBtn = WarmPaperTheme.MakeButton("还原此版", false);
+            restoreBtn.Click += (s, e) => DoRestoreSelected();
+            undoBtn = WarmPaperTheme.MakeButton("撤销还原", false);
+            undoBtn.Click += (s, e) => DoUndoRestore();
+            var latestBtn = WarmPaperTheme.MakeButton("回到最新", false);
+            latestBtn.Click += (s,e) => RefreshState(false);
+            foreach (var button in new[] {previewBtn, diffBtn, exportBtn, restoreBtn, undoBtn, latestBtn}) {
+                button.Dock = DockStyle.Fill;
+                histActionBar.Controls.Add(button);
+            }
 
             commitsList = new ListBox
             {
                 Dock = DockStyle.Fill,
+                SelectionMode = SelectionMode.MultiExtended,
                 DrawMode = DrawMode.OwnerDrawFixed,
                 ItemHeight = 46,
                 BackColor = WarmPaperTheme.Surface,
@@ -539,6 +555,7 @@ namespace OfficeGit
             commitsList.DrawItem += DrawCommitGraphItem;
             commitsList.SelectedIndexChanged += (s, e) => RefreshSelectedCommitDiffPreview();
             commitsList.DoubleClick += (s, e) => DoOpenDiffDialog();
+            UpdateHistoryButtons();
 
             centerSplit.Panel1.Controls.Add(commitsList);
             centerSplit.Panel1.Controls.Add(histActionBar);
@@ -567,7 +584,7 @@ namespace OfficeGit
             liveDiffList.Columns.Add("变更内容", 220);
             liveDiffList.DoubleClick += (s, e) =>
             {
-                if (host == null || liveDiffList.SelectedItems.Count == 0) return;
+                if (host == null || liveDiffList.SelectedItems.Count == 0 || commitsList.SelectedIndices.Count != 1 || !SameDocument()) return;
                 var item = liveDiffList.SelectedItems[0].Tag as SemanticDiffItem;
                 if (item != null && !String.IsNullOrEmpty(item.JumpTarget))
                     host.JumpToTarget(item.JumpTarget);
@@ -626,19 +643,28 @@ namespace OfficeGit
                 e.Graphics.DrawLine(sep, e.Bounds.Left + 32, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
         }
 
-        public void RefreshState()
+        public void RefreshState() { RefreshState(true); }
+
+        private bool SameDocument()
+        {
+            return !String.IsNullOrEmpty(historyPath) && host != null &&
+                String.Equals(historyPath, host.GetActiveDocumentPath(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void RefreshState(bool preserve)
         {
             if (host == null) return;
             docTitleLbl.Text = host.BrandName + " · " + host.GetActiveDocumentName();
 
             var docPath = host.GetActiveDocumentPath();
+            var previous = preserve && SameDocument() ? Selection().Select(c => c.Hash).ToArray() : new string[0];
+            historyPath = docPath;
             if (String.IsNullOrEmpty(docPath))
             {
                 branchBtn.Text = "分支: -";
                 modeBtn.Text = "未落盘";
                 statusBadgeLbl.Text = "请先 Ctrl+S 保存文档到磁盘，即可启用 Git 版本历史";
-                loadedCommits.Clear();
-                commitsList.Items.Clear();
+                SetHistory(new List<GitCommitEntry>(), new string[0]);
                 liveDiffList.Items.Clear();
                 return;
             }
@@ -656,38 +682,73 @@ namespace OfficeGit
                     ws.HasUncommittedChanges ? "当前有未提交修改" : "与最新提交一致",
                     String.IsNullOrEmpty(ws.RemoteUrl) ? "" : " · 已绑远程");
 
-                loadedCommits = GitEngine.ListCommits(ws, 60);
-                commitsList.BeginUpdate();
-                commitsList.Items.Clear();
-                foreach (var c in loadedCommits) commitsList.Items.Add(c.ShortHash);
-                if (commitsList.Items.Count > 0) commitsList.SelectedIndex = 0;
-                commitsList.EndUpdate();
-
+                historyWorkspace = ws;
+                SetHistory(GitEngine.ListCommits(ws, Int32.MaxValue), previous);
                 if (loadedCommits.Count == 0)
                     PopulateLiveDiff(OpenXmlDiffEngine.CompareSnapshots(null, OpenXmlDiffEngine.InspectFile(docPath)), "当前草稿语义结构预览");
+                else RefreshSelectedCommitDiffPreview();
             }
             catch (Exception ex)
             {
+                SetHistory(new List<GitCommitEntry>(), new string[0]);
+                liveDiffList.Items.Clear();
                 statusBadgeLbl.Text = "状态读取异常: " + ex.Message;
             }
+        }
 
+        // The log is newest-first. Comparisons always read from older to newer.
+        private GitCommitEntry[] Selection()
+        {
+            return commitsList.SelectedIndices.Cast<int>().OrderByDescending(i => i)
+                .Select(i => loadedCommits[i]).ToArray();
+        }
+
+        private void SetHistory(List<GitCommitEntry> entries, string[] previous)
+        {
+            updatingList = true;
+            commitsList.BeginUpdate();
+            try {
+                commitsList.Items.Clear();
+                loadedCommits = entries;
+                foreach (var c in entries) {
+                    int i = commitsList.Items.Add(c.ShortHash);
+                    if (previous.Contains(c.Hash)) commitsList.SetSelected(i, true);
+                }
+                if (entries.Count > 0 && commitsList.SelectedIndices.Count == 0)
+                    commitsList.SetSelected(0, true);
+            } finally {
+                commitsList.EndUpdate();
+                updatingList = false;
+            }
+            UpdateHistoryButtons();
+        }
+
+        private void UpdateHistoryButtons()
+        {
+            int n = commitsList.SelectedIndices.Count;
+            previewBtn.Enabled = exportBtn.Enabled = restoreBtn.Enabled = n == 1;
+            undoBtn.Enabled = GitEngine.CanUndoRestore(loadedCommits);
+            diffBtn.Enabled = n == 1 || n == 2;
+            diffBtn.Text = n == 2 ? "对比两版" : "对比当前稿";
         }
 
         private void RefreshSelectedCommitDiffPreview()
         {
-            if (host == null) return;
-            var docPath = host.GetActiveDocumentPath();
-            if (String.IsNullOrEmpty(docPath) || commitsList.SelectedIndex < 0 || commitsList.SelectedIndex >= loadedCommits.Count)
+            if (updatingList) return;
+            UpdateHistoryButtons();
+            liveDiffList.Items.Clear();
+            var rows = Selection();
+            if (!SameDocument() || rows.Length < 1 || rows.Length > 2) {
+                diffHeaderLbl.Text = !SameDocument() ? "  文档已切换，请刷新" : "  请选择一个或两个历史版本";
                 return;
-
-            var sel = loadedCommits[commitsList.SelectedIndex];
+            }
             try
             {
-                var report = GitEngine.CompareWorkingWithCommit(docPath, sel.Hash);
-                PopulateLiveDiff(report, String.Format("  相对 [{0}] 变更 (+{1} / ~{2} / -{3}) · 双击定位",
-                    sel.ShortHash, report.AddedCount, report.ModifiedCount, report.RemovedCount));
+                var report = GitEngine.CompareHistory(historyWorkspace, historyPath, rows[0].Hash, rows.Length == 2 ? rows[1].Hash : null);
+                PopulateLiveDiff(report, String.Format("  {0} → {1}    +{2} / ~{3} / -{4}", rows[0].ShortHash,
+                    rows.Length == 2 ? rows[1].ShortHash : "已保存稿", report.AddedCount, report.ModifiedCount, report.RemovedCount));
             }
-            catch (Exception) { }
+            catch (Exception ex) { diffHeaderLbl.Text = "  读取失败：" + ex.Message; }
         }
 
         private void PopulateLiveDiff(SemanticDiffReport report, string header)
@@ -710,50 +771,48 @@ namespace OfficeGit
             {
                 var clean = new ListViewItem("一致");
                 clean.SubItems.Add("-");
-                clean.SubItems.Add("当前文档与该版本语义内容一致");
+                clean.SubItems.Add("未检测到语义差异");
                 clean.ForeColor = WarmPaperTheme.Muted;
                 liveDiffList.Items.Add(clean);
             }
             liveDiffList.EndUpdate();
         }
 
+        private string SaveForAction()
+        {
+            string path = host.GetActiveDocumentPath();
+            if (String.IsNullOrEmpty(path) || !host.SaveActiveDocument() ||
+                !String.Equals(path, host.GetActiveDocumentPath(), StringComparison.OrdinalIgnoreCase))
+            {
+                MessageBox.Show(this, "请先确认文档可写，并按 Ctrl+S 将当前稿保存到本地磁盘。", host.BrandName);
+                return null;
+            }
+            return path;
+        }
+
         public void FillSmartCommitSummary()
         {
             if (host == null) return;
-            host.SaveActiveDocument();
-            var docPath = host.GetActiveDocumentPath();
-            if (String.IsNullOrEmpty(docPath))
-            {
-                MessageBox.Show(this, "请先保存当前文档到磁盘。", host.BrandName);
-                return;
+            var docPath = SaveForAction();
+            if (docPath == null) return;
+            try {
+                var report = GitEngine.CompareWorkingWithCommit(docPath, "HEAD");
+                commitMsgBox.Text = report.AutoCommitMessage(Path.GetExtension(docPath));
             }
-            var report = GitEngine.CompareWorkingWithCommit(docPath, "HEAD");
-            commitMsgBox.Text = report.AutoCommitMessage(Path.GetExtension(docPath));
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, host.BrandName); }
         }
 
         public void DoCommit(bool autoGenerateIfEmpty)
         {
             if (host == null) return;
-            host.SaveActiveDocument();
-            var docPath = host.GetActiveDocumentPath();
-            if (String.IsNullOrEmpty(docPath))
-            {
-                MessageBox.Show(this, "请先按 Ctrl+S 将文档保存到本地磁盘，然后再提交版本快照。", host.BrandName);
-                return;
-            }
-
-            string msg = commitMsgBox.Text.Trim();
-            if (String.IsNullOrEmpty(msg) && !autoGenerateIfEmpty)
-            {
-                var report = GitEngine.CompareWorkingWithCommit(docPath, "HEAD");
-                msg = report.AutoCommitMessage(Path.GetExtension(docPath));
-            }
-
+            var docPath = SaveForAction();
+            if (docPath == null) return;
             try
             {
+                string msg = commitMsgBox.Text.Trim();
                 var res = GitEngine.CommitSnapshot(docPath, msg);
                 commitMsgBox.Text = "";
-                RefreshState();
+                RefreshState(false);
                 statusBadgeLbl.Text = res;
             }
             catch (Exception ex)
@@ -762,112 +821,113 @@ namespace OfficeGit
             }
         }
 
-        public void DoOpenDiffDialog()
+        private void WithHistory(Action<string,GitCommitEntry[]> action, bool pair = false)
         {
-            if (host == null) return;
-            host.SaveActiveDocument();
-            var docPath = host.GetActiveDocumentPath();
-            if (String.IsNullOrEmpty(docPath))
-            {
-                MessageBox.Show(this, "请先保存文档。", host.BrandName);
-                return;
+            try {
+                if (!SameDocument()) {
+                    RefreshState(false);
+                    throw new InvalidOperationException("已更新文档，请重新选择历史版本。");
+                }
+                var rows = Selection();
+                if (rows.Length != 1 && !(pair && rows.Length == 2))
+                    throw new InvalidOperationException(pair ? "请选择一个版本，或按住 Ctrl 选择两个版本。" : "请只选择一个历史版本。");
+                action(historyPath, rows);
             }
-
-            string targetRef = "HEAD";
-            string label = "HEAD";
-            if (commitsList.SelectedIndex >= 0 && commitsList.SelectedIndex < loadedCommits.Count)
-            {
-                targetRef = loadedCommits[commitsList.SelectedIndex].Hash;
-                label = loadedCommits[commitsList.SelectedIndex].ShortHash + " (" + loadedCommits[commitsList.SelectedIndex].Subject + ")";
-            }
-
-            var report = GitEngine.CompareWorkingWithCommit(docPath, targetRef);
-            using (var dlg = new DiffViewerForm(host.BrandName + " 语义对比 · 历史 [" + label + "] → 当前工作稿",
-                report, target => host.JumpToTarget(target)))
-            {
-                dlg.ShowDialog(this);
-            }
+            catch (Exception ex) { MessageBox.Show(ex.Message, host.BrandName, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         }
 
-        public void DoRestoreSelected()
+        public void DoPreviewSelected()
         {
-            if (host == null) return;
-            var docPath = host.GetActiveDocumentPath();
-            if (String.IsNullOrEmpty(docPath) || commitsList.SelectedIndex < 0 || commitsList.SelectedIndex >= loadedCommits.Count)
-            {
-                MessageBox.Show(this, "请先在列表中选择一个要回滚的历史版本。", host.BrandName);
-                return;
+            WithHistory((path, rows) => {
+                var row = rows[0];
+                var snap = GitEngine.Preview(path, row.Hash);
+                using (var dlg = new Form {
+                    Text = host.BrandName + "   /   只读预览   ·   " + row.ShortHash + "   " + row.Subject,
+                    Size = new Size(920,640), StartPosition = FormStartPosition.CenterScreen,
+                    BackColor = WarmPaperTheme.Canvas, Font = WarmPaperTheme.FontRegular(10f)
+                }) {
+                    var body = new RichTextBox { ReadOnly = true, DetectUrls = false, Dock = DockStyle.Fill,
+                        BorderStyle = BorderStyle.None, BackColor = Color.White, ForeColor = WarmPaperTheme.Ink,
+                        Text = String.Join("\n\n", snap.OrderedKeys.Select(k => snap.Labels[k] + "\n" + snap.Units[k])) };
+                    dlg.Padding = new Padding(20);
+                    dlg.Controls.Add(body);
+                    dlg.Controls.Add(new Label { Dock = DockStyle.Top, Height = 50, AutoEllipsis = true,
+                        Text = row.DateText + "   ·   " + row.Author + "   ·   " + snap.SummaryLine });
+                    dlg.ShowDialog(this);
+                }
+            });
+        }
+
+        public void DoOpenDiffDialog()
+        {
+            WithHistory((path, rows) => {
+                bool pair = rows.Length == 2;
+                if (!pair && (!host.SaveActiveDocument() || !SameDocument()))
+                    throw new IOException("当前稿未保存成功，已取消对比。");
+                var report = pair ? GitEngine.CompareTwoCommits(path, rows[0].Hash, rows[1].Hash)
+                                  : GitEngine.CompareWorkingWithCommit(path, rows[0].Hash);
+                string title = host.BrandName + "   /   " + Path.GetFileName(path) + "   ·   " +
+                    rows[0].ShortHash + " → " + (pair ? rows[1].ShortHash : "当前稿");
+                Action<string> jump = null;
+                if (!pair) jump = target => { if (SameDocument()) host.JumpToTarget(target); };
+                using (var dlg = new DiffViewerForm(title, report, jump)) dlg.ShowDialog(this);
+            }, true);
+        }
+
+        public void DoRestoreSelected() { Restore(false); }
+        public void DoUndoRestore() { Restore(true); }
+
+        private void Restore(bool undo)
+        {
+            if (undo && GitEngine.CanUndoRestore(loadedCommits)) {
+                updatingList = true;
+                try { commitsList.ClearSelected(); commitsList.SetSelected(1, true); }
+                finally { updatingList = false; }
+                RefreshSelectedCommitDiffPreview();
             }
-
-            var sel = loadedCommits[commitsList.SelectedIndex];
-            var confirm = MessageBox.Show(this,
-                String.Format("确定将当前文档安全回滚到版本 [{0}] 吗？\r\n\r\n版本说明：{1}\r\n（回滚前会自动为当前未提交状态做一次保护快照，随时可找回）",
-                    sel.ShortHash, sel.Subject),
-                host.BrandName + " · 两段式安全回滚",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (confirm != DialogResult.Yes) return;
-
-            try
-            {
-                host.SaveActiveDocument();
-                var ws = GitEngine.ResolveWorkspace(docPath);
-                if (ws != null && ws.HasUncommittedChanges)
-                    GitEngine.CommitSnapshot(docPath, "回滚前自动保护快照");
-
-                host.ReplaceActiveDocumentSafely(closedPath =>
-                {
-                    GitEngine.OverwriteDocFromCommitWhileClosed(closedPath, sel.Hash);
+            WithHistory((path, rows) => {
+                if (undo && !GitEngine.CanUndoRestore(loadedCommits))
+                    throw new InvalidOperationException("没有可撤销的还原。");
+                var target = rows[0];
+                string title = undo ? "撤销上次还原" : "还原历史版本";
+                string prompt = Path.GetFileName(path) + "\r\n\r\n目标版本  " + target.ShortHash + "  ·  " + target.DateText +
+                    "\r\n" + target.Subject + "\r\n\r\n将保存并重新打开当前文档。未提交的修改会先存为保护快照，" +
+                    "还原结果会成为新版本，已有记录全部保留。";
+                if (MessageBox.Show(this, prompt, title, MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                if (!SameDocument()) throw new IOException("文档已切换，已取消还原。");
+                string result = "";
+                host.ReplaceActiveDocumentSafely(closed => {
+                    if (!String.Equals(closed, path, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("文档路径变化，已取消还原。");
+                    result = GitEngine.RestoreClosed(closed, target.Hash, undo);
                 });
-
-                GitEngine.CommitSnapshot(docPath, "回滚至历史版本 [" + sel.ShortHash + "] " + sel.Subject);
-                RefreshState();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show(this, "回滚失败：" + ex.Message, host.BrandName, MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
+                if (!IsDisposed && !Disposing) {
+                    RefreshState(false);
+                    statusBadgeLbl.Text = result;
+                }
+            });
         }
 
         public void DoExportSelected()
         {
-            if (host == null) return;
-            var docPath = host.GetActiveDocumentPath();
-            if (String.IsNullOrEmpty(docPath) || commitsList.SelectedIndex < 0 || commitsList.SelectedIndex >= loadedCommits.Count)
-            {
-                MessageBox.Show(this, "请先选择一个历史版本。", host.BrandName);
-                return;
-            }
-
-            var sel = loadedCommits[commitsList.SelectedIndex];
-            using (var sfd = new SaveFileDialog())
-            {
-                sfd.Title = "导出历史版本副本";
-                sfd.Filter = host.FileFilter;
-                sfd.FileName = Path.GetFileNameWithoutExtension(docPath) + "_" + sel.ShortHash + Path.GetExtension(docPath);
-                if (sfd.ShowDialog(this) != DialogResult.OK) return;
-
-                var tmp = GitEngine.ExtractCommitToTempFile(docPath, sel.Hash);
-                if (String.IsNullOrEmpty(tmp) || !File.Exists(tmp))
-                {
-                    MessageBox.Show(this, "提取历史版本失败。", host.BrandName);
-                    return;
+            WithHistory((path, rows) => {
+                using (var sfd = new SaveFileDialog()) {
+                    sfd.Title = "另存历史版本到新文件";
+                    sfd.Filter = host.FileFilter;
+                    sfd.FileName = Path.GetFileNameWithoutExtension(path) + "_" + rows[0].ShortHash + Path.GetExtension(path);
+                    if (sfd.ShowDialog(this) != DialogResult.OK) return;
+                    GitEngine.ExportVersion(path, rows[0].Hash, sfd.FileName);
+                    statusBadgeLbl.Text = "已另存为 " + Path.GetFileName(sfd.FileName);
                 }
-                File.Copy(tmp, sfd.FileName, true);
-                try { File.Delete(tmp); } catch (Exception) { }
-                MessageBox.Show(this, "已导出历史版本副本至：\r\n" + sfd.FileName, host.BrandName);
-            }
+            });
         }
 
         public void DoCreateBranch()
         {
             if (host == null) return;
-            host.SaveActiveDocument();
-            var docPath = host.GetActiveDocumentPath();
-            if (String.IsNullOrEmpty(docPath))
-            {
-                MessageBox.Show(this, "请先保存文档。", host.BrandName);
-                return;
-            }
+            var docPath = SaveForAction();
+            if (docPath == null) return;
             var name = SimplePrompts.AskText(this, host.BrandName + " · 新建分支", "请输入新分支名称（如 review-advisor 或 exp-v2）：", "");
             if (String.IsNullOrEmpty(name)) return;
             try
@@ -884,8 +944,7 @@ namespace OfficeGit
         public void DoSwitchBranch()
         {
             if (host == null) return;
-            host.SaveActiveDocument();
-            var docPath = host.GetActiveDocumentPath();
+            var docPath = SaveForAction();
             if (String.IsNullOrEmpty(docPath)) return;
 
             var ws = GitEngine.ResolveWorkspace(docPath);
@@ -936,13 +995,8 @@ namespace OfficeGit
         public void DoConfigureRemote()
         {
             if (host == null) return;
-            host.SaveActiveDocument();
-            var docPath = host.GetActiveDocumentPath();
-            if (String.IsNullOrEmpty(docPath))
-            {
-                MessageBox.Show(this, "请先保存文档。", host.BrandName);
-                return;
-            }
+            var docPath = SaveForAction();
+            if (docPath == null) return;
             var ws = GitEngine.ResolveWorkspace(docPath);
             var url = SimplePrompts.AskText(this, host.BrandName + " · 绑定远程 Git 仓库",
                 "输入 Gitee / GitHub / 自建 Git 仓库地址 (origin)：", ws != null ? ws.RemoteUrl : "");
@@ -962,8 +1016,7 @@ namespace OfficeGit
         public void DoPullRemote()
         {
             if (host == null) return;
-            host.SaveActiveDocument();
-            var docPath = host.GetActiveDocumentPath();
+            var docPath = SaveForAction();
             if (String.IsNullOrEmpty(docPath)) return;
             try
             {
@@ -983,8 +1036,7 @@ namespace OfficeGit
         public void DoPushRemote()
         {
             if (host == null) return;
-            host.SaveActiveDocument();
-            var docPath = host.GetActiveDocumentPath();
+            var docPath = SaveForAction();
             if (String.IsNullOrEmpty(docPath)) return;
             try
             {

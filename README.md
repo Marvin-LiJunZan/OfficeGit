@@ -8,7 +8,7 @@
 
 ![ExcelGit 对比窗口，D11 的平均值公式改成中位数](docs/assets/real-excelgit-diff.png)
 
-以上及下方图片均为 Windows 实机截图。文档和数值是演示样例。差异窗口使用示例文档的首个 Git 快照和当前版本生成。
+应用窗口截图使用 Windows 上的演示文档。下方另附新版侧栏控件的测试截图。
 
 ## 安装
 
@@ -16,8 +16,8 @@
 
 | 你想安装什么 | 怎么做 |
 | --- | --- |
-| Word、PowerPoint、Excel、Visio 四件套 | 从 [Releases](https://github.com/Marvin-LiJunZan/OfficeGit/releases) 下载 `OfficeGit-1.0.0-windows.zip`，核对 SHA-256，解压后双击 `Install.cmd` |
-| 仅 PPTGit、ExcelGit、VisioGit | 运行 `OfficeGit-1.0.0-Setup.exe` |
+| Word、PowerPoint、Excel、Visio 四件套 | 从 [Releases](https://github.com/Marvin-LiJunZan/OfficeGit/releases) 下载 `OfficeGit-1.1.0-windows.zip`，核对 SHA-256，解压后双击 `Install.cmd` |
+| 仅 PPTGit、ExcelGit、VisioGit | 运行 `OfficeGit-1.1.0-Setup.exe` |
 | 仅 WordGit | 从仓库或完整 ZIP 运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-wordgit.ps1` |
 | 已下载仓库源码 | 在仓库根目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\suite.ps1`，首次运行会本地编译 |
 
@@ -25,11 +25,43 @@
 
 完整包安装时会先校验内置 WordGit，再为当前用户注册加载项，并配置 Git 的全局文档差异驱动。重新打开应用后，在功能区找对应的选项卡。只想检查 WordGit 环境时，给 `suite.ps1` 加上 `-CheckOnly`。卸载四件套请运行 ZIP 中的 `Uninstall.cmd`，仅卸载单独安装的三个插件可运行安装向导。卸载后历史仓库仍保存在本机。
 
-## 在 Office 中对比两个版本
+## 查历史、对比和还原
 
-1. 将文档保存为现代 Office 格式，在对应的加载项里提交第一份快照。
-2. 修改内容并保存。打开版本历史，选中要比较的旧版本。
-3. 查看新增、修改和删除的条目。PPTGit、ExcelGit 和 VisioGit 支持从可定位的差异跳回文档。
+PPTGit、ExcelGit 和 VisioGit 1.1 新增双选对比、只读预览和撤销还原。已装 1.0 的用户可关闭 Office 后直接运行新三件套安装程序，原有本机版本库会保留。Word 继续使用原版 WordGit 0.15.2。
+
+先保存文档，在功能区点 **一键提交快照**。每次要保留一个版本时再提交一次。打开 **版本历史侧栏**，可以看到每次提交的说明、时间、作者和版本号。
+
+| 想做什么 | 在侧栏怎么操作 |
+| --- | --- |
+| 看旧稿 | 选一版，点 **只读预览** 查看提取的内容。需要完整排版时点 **另存旧版**，用 Office 打开新副本。 |
+| 和手头的稿子比 | 选一版，点 **对比当前稿**。插件先保存当前稿，再显示修改前后的内容。双击可定位的条目可跳回文档。 |
+| 比较任意两次提交 | 按住 **Ctrl** 选两版，点 **对比两版**。可以跨过中间版本，按从旧到新的方向查看，不会保存或替换当前稿。 |
+| 恢复旧稿 | 只选目标版本，点 **还原此版**，核对文件名和版本号后确认。插件保存并关闭文档，为尚未提交的改动创建保护快照，再写入旧稿、提交为新版本并重新打开。 |
+| 撤销还原 | 当该文档最近一次提交是还原时，点 **撤销还原**。如果已经提交过其他版本，可在历史中选择还原前的版本再还原。 |
+
+**回到最新** 只会选中最新记录。项目仓里若当前文档本身已有暂存改动，需先处理这份文档的暂存状态。其他文件的暂存内容不受还原影响。
+
+下图来自 1.1 版 ExcelGit 侧栏控件测试。第一版与第三版同时选中，D9 的数值和 D11 的公式都发生了变化。
+
+![ExcelGit 侧栏中跨版本对比历史快照](docs/assets/real-history.png)
+
+<details>
+<summary>命令行操作示例</summary>
+
+在安装目录运行以下命令。将示例版本号换成 `history` 列出的编号。还原和撤销前请先关闭目标文档。
+
+```powershell
+.\officegit-cli.exe history "实验台账.xlsx"
+.\officegit-cli.exe preview "实验台账.xlsx" 4021882
+.\officegit-cli.exe compare "实验台账.xlsx" 4021882 3c107c3
+.\officegit-cli.exe export "实验台账.xlsx" 4021882 "旧稿.xlsx"
+.\officegit-cli.exe restore "实验台账.xlsx" 4021882 --confirm
+.\officegit-cli.exe undo-restore "实验台账.xlsx" --confirm
+```
+
+</details>
+
+## 各应用对比示例
 
 ### PowerPoint · 从一页到三页
 

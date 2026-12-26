@@ -16,6 +16,17 @@ Install desktop Microsoft Office, .NET Framework 4.8 and Git for Windows first. 
 - The standalone setup EXE installs PPTGit, ExcelGit and VisioGit only.
 - From a source checkout, run `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\suite.ps1`. This installs for the current user and configures a global Git textconv driver for Office files.
 
+## Compare and restore snapshots
+
+Version 1.1 adds these controls to PPTGit, ExcelGit and VisioGit. Close Office and run the new standalone installer to upgrade 1.0 and keep your local history. Word uses the bundled upstream WordGit add-in.
+
+- Save the file and commit a snapshot at each milestone. Open the history pane and select one snapshot for a read-only content preview, export to a new file, or comparison with the current document. Comparing with the current document saves it first.
+- Hold **Ctrl** to select two snapshots, including non-adjacent ones. **Compare** shows older content on the left and newer content on the right without saving the current file.
+- Select one revision and confirm **Restore**. The add-in saves and closes the file, snapshots pending edits, then records the restored file as a new commit and reopens it. Resolve staged edits to this document first in project mode.
+- **Undo restore** is available while the latest commit for this file is a restore. Later you can still restore any previous snapshot from history.
+
+[View the ExcelGit 1.1 history pane with two selected snapshots](docs/assets/real-history.png)
+
 ## Screenshots from Windows
 
 The demo files use sample data. Each comparison uses an actual Git snapshot and the current document.

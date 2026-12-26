@@ -169,7 +169,11 @@ namespace OfficeGit
                     nativeCtp.DockPosition = MsoCTPDockPositionRight;
                     nativeCtp.Width = 400;
                     var sidebar = nativeCtp.ContentControl as HistorySidebarControl;
-                    if (sidebar != null) sidebar.BindHost(host, InvalidateRibbon);
+                    if (sidebar == null) {
+                        nativeCtp.Delete();
+                        throw new InvalidOperationException("任务窗格不可用。");
+                    }
+                    sidebar.BindHost(host, InvalidateRibbon);
                     nativeCtp.Visible = true;
                     taskPanesByKey[key] = created;
                     return sidebar;
@@ -239,6 +243,18 @@ namespace OfficeGit
             if (sb != null) sb.DoRestoreSelected();
         }
 
+        public void OnPreviewVersion(object control)
+        {
+            var sb = EnsureSidebar(false);
+            if (sb != null) sb.DoPreviewSelected();
+        }
+
+        public void OnUndoRestore(object control)
+        {
+            var sb = EnsureSidebar(false);
+            if (sb != null) sb.DoUndoRestore();
+        }
+
         public void OnExportVersion(object control)
         {
             var sb = EnsureSidebar(false);
@@ -290,7 +306,7 @@ namespace OfficeGit
         public void OnAbout(object control)
         {
             MessageBox.Show(
-                TabTitle + " v1.0 (OfficeGit 四合一科研版本管理套件)\r\n\r\n" +
+                TabTitle + " v1.1 (OfficeGit 四合一科研版本管理套件)\r\n\r\n" +
                 "• 覆盖 Word / PowerPoint / Excel / Visio 四大科研生产力软件\r\n" +
                 "• 致敬并感谢原开源项目 WordGit (@QTH1225 / Yana)：github.com/QTH1225/WordGit\r\n" +
                 "• 内置 OpenXML 深度语义对比引擎（段落批注 / 幻灯片逐页 / 单元格与公式 / Visio 节点与连线拓扑）\r\n" +
@@ -317,11 +333,13 @@ namespace OfficeGit
                   screentip=""根据语义差异自动生成提交说明"" />
           <button id=""OgOpenRepo"" label=""打开仓库目录"" size=""normal"" imageMso=""Folder"" onAction=""OnOpenRepoFolder"" />
         </group>
-        <group id=""OgDiffGroup"" label=""语义对比与回滚"">
-          <button id=""OgSemanticDiff"" label=""语义对比 Diff"" size=""large"" imageMso=""CompareVersions"" onAction=""OnSemanticDiff""
-                  screentip=""对比历史版本与当前稿的结构化差异"" supertip=""深度解析幻灯片文本/图元、Excel 单元格/公式或 Visio 节点/连线，并支持双击直接跳转定位。"" />
-          <button id=""OgRestore"" label=""安全回滚版本"" size=""large"" imageMso=""Undo"" onAction=""OnRestoreVersion""
-                  screentip=""两段式事务安全回滚到选中历史版本"" />
+        <group id=""OgDiffGroup"" label=""版本历史"">
+          <button id=""OgSemanticDiff"" label=""版本对比"" size=""large"" imageMso=""CompareVersions"" onAction=""OnSemanticDiff""
+                  screentip=""单选与当前稿对比，按住 Ctrl 选择两版互相对比"" supertip=""深度解析幻灯片文本/图元、Excel 单元格/公式或 Visio 节点/连线，并支持双击直接跳转定位。"" />
+          <button id=""OgRestore"" label=""还原此版"" size=""large"" imageMso=""Undo"" onAction=""OnRestoreVersion""
+                  screentip=""先保护当前稿，再将选中版本还原为新提交"" />
+          <button id=""OgPreview"" label=""只读预览"" size=""normal"" imageMso=""FilePrintPreview"" onAction=""OnPreviewVersion"" />
+          <button id=""OgUndoRestore"" label=""撤销还原"" size=""normal"" imageMso=""Redo"" onAction=""OnUndoRestore"" />
           <button id=""OgExport"" label=""导出历史副本"" size=""normal"" imageMso=""FileSaveAs"" onAction=""OnExportVersion"" />
         </group>
         <group id=""OgBranchGroup"" label=""分支与模式"">

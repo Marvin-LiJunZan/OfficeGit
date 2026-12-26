@@ -122,6 +122,61 @@ try {
     }
     if ($result -notmatch 'D11') { throw "Missing formula change $result" }
     Write-Host 'PASS Excel formula change with identical cached value'
+    # Verify the saved file itself, not just text emitted by the semantic reader.
+    [void][OfficeGit.GitEngine]::CommitSnapshot($vsd1, '原始路线图')
+    Copy-Item -LiteralPath $vsd2 -Destination $vsd1 -Force
+    [void][OfficeGit.GitEngine]::CommitSnapshot($vsd1, '更新路线图')
+    foreach ($file in @($ppt1, $book, $vsd1, $doc)) {
+        $items = [OfficeGit.GitEngine]::ListCommits($file,100)
+        if ($items.Count -ne 2) { throw "History count mismatch: $file" }
+        $older = $items[1].Hash
+        $newer = $items[0].Hash
+        $preview = [OfficeGit.GitEngine]::Preview($file,$older)
+        $diff = [OfficeGit.GitEngine]::CompareTwoCommits($file,$older,$newer)
+        if (!$preview.OrderedKeys.Count -or !$diff.Items.Count) { throw "Missing history details: $file" }
+        $copy = Join-Path $tmpDir ('export-' + [IO.Path]::GetFileName($file))
+        [OfficeGit.GitEngine]::ExportVersion($file,$older,$copy)
+        $oldHash = (Get-FileHash -LiteralPath $copy).Hash
+        $blocked = $false
+        try { [OfficeGit.GitEngine]::ExportVersion($file,$newer,$copy) } catch { $blocked = $true }
+        if (!$blocked -or (Get-FileHash -LiteralPath $copy).Hash -ne $oldHash) { throw 'Export overwrote an existing file' }
+        if ($file -eq $ppt1) {
+            Write-ZipEntries $file @{ 'ppt/slides/slide1.xml' = '<sld><t>未提交的改动</t></sld>' }
+        }
+        $before = (Get-FileHash -LiteralPath $file).Hash
+        [void][OfficeGit.GitEngine]::RestoreClosed($file,$older,$false)
+        $history = [OfficeGit.GitEngine]::ListCommits($file,100)
+        if ((Get-FileHash -LiteralPath $file).Hash -ne $oldHash -or ![OfficeGit.GitEngine]::CanUndoRestore($history)) {
+            throw "Restore mismatch: $file"
+        }
+        if ($file -eq $ppt1 -and $history.Count -ne 4) { throw 'Missing protection snapshot' }
+        [void][OfficeGit.GitEngine]::RestoreClosed($file,$history[1].Hash,$true)
+        if ((Get-FileHash -LiteralPath $file).Hash -ne $before -or [OfficeGit.GitEngine]::CanUndoRestore([OfficeGit.GitEngine]::ListCommits($file,2))) {
+            throw "Undo mismatch: $file"
+        }
+        Write-Host "PASS history, preview, compare, export, restore and undo: $([IO.Path]::GetExtension($file))"
+    }
+    # Simulate a commit failure after replacement and ensure unrelated changes survive.
+    $hook = Join-Path $repo '.git/hooks/pre-commit'
+    [IO.Directory]::CreateDirectory((Split-Path $hook -Parent)) | Out-Null
+    [IO.File]::WriteAllText($hook, "#!/bin/sh" + [char]10 + "exit 1" + [char]10)
+    git -C $repo config core.hooksPath .git/hooks
+    $blocked = $false
+    try { [void][OfficeGit.GitEngine]::RestoreClosed($doc,$older,$false) }
+    catch { $blocked = $_.Exception.Message -match 'Git commit' }
+    if (!$blocked -or (Get-FileHash -LiteralPath $doc).Hash -ne $before -or (git -C $repo diff --cached --name-only) -ne 'other.txt') {
+        throw 'Failed commit did not preserve document and staged changes'
+    }
+    Write-ZipEntries $doc @{ 'word/document.xml' = '<document><body><p><r><t>未提交</t></r></p></body></document>' }
+    $dirty = (Get-FileHash -LiteralPath $doc).Hash
+    $blocked = $false
+    try { [void][OfficeGit.GitEngine]::RestoreClosed($doc,$older,$false) }
+    catch { $blocked = $_.Exception.Message -match '保护快照未能提交' }
+    if (!$blocked -or (Get-FileHash -LiteralPath $doc).Hash -ne $dirty -or (git -C $repo diff --cached --name-only) -ne 'other.txt') {
+        throw 'Failed protection snapshot did not preserve original state'
+    }
+    Write-Host 'PASS restore rollback and staging isolation'
+
     if ($Headless) { Write-Host 'HEADLESS_OFFICEGIT_TESTS_PASSED'; return }
 
     Write-Host "=== [4/4] 实机验证 Visio 16 加载项自动挂载 (Connect=True) 与 Excel 16 真实工作簿公式对比 ==="

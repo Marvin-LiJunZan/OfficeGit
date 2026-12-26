@@ -3,8 +3,8 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 
 [assembly: ComVisible(false)]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 [assembly: AssemblyProduct("OfficeGit")]
 [assembly: AssemblyTitle("OfficeGit (Word / PPT / Excel / Visio) 四合一版本控制插件套件")]
 
@@ -106,5 +106,7 @@ namespace OfficeGit
         [DispId(16)] [return: MarshalAs(UnmanagedType.BStr)] string GetModeLabel([MarshalAs(UnmanagedType.IDispatch)] object control);
         [DispId(17)] [return: MarshalAs(UnmanagedType.BStr)] string GetBranchLabel([MarshalAs(UnmanagedType.IDispatch)] object control);
         [DispId(18)] void ActivateOfficeGitTab();
+        [DispId(19)] void OnPreviewVersion([MarshalAs(UnmanagedType.IDispatch)] object control);
+        [DispId(20)] void OnUndoRestore([MarshalAs(UnmanagedType.IDispatch)] object control);
     }
 }

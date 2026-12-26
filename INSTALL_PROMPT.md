@@ -5,7 +5,7 @@
 ```text
 请在这台 Windows 电脑上安装 OfficeGit 四件套，包含 WordGit、PPTGit、ExcelGit 和 VisioGit。
 
-1. 优先使用我提供的完整 ZIP 或源码目录。如果当前目录存在 scripts\suite.ps1，直接从这里开始。没有本地副本时，从 https://github.com/Marvin-LiJunZan/OfficeGit/releases 下载 OfficeGit-1.0.0-windows.zip 和 SHA256SUMS.txt。用 Get-FileHash -Algorithm SHA256 比对 ZIP 对应行，校验通过后解压到新目录。不要覆盖已有文件。
+1. 优先使用我提供的完整 ZIP 或源码目录。如果当前目录存在 scripts\suite.ps1，直接从这里开始。没有本地副本时，从 https://github.com/Marvin-LiJunZan/OfficeGit/releases 下载 OfficeGit-1.1.0-windows.zip 和 SHA256SUMS.txt。用 Get-FileHash -Algorithm SHA256 比对 ZIP 对应行，校验通过后解压到新目录。不要覆盖已有文件。
 2. 确认已有 Git for Windows、.NET Framework 4.8 和需要使用的桌面版 Office 应用。列出未安装的宿主。若 Word、Excel、PowerPoint、Visio 或 WPS 仍在运行，提醒我保存并退出，绝不强制结束进程。
 3. 在含 scripts 和 third_party 的目录执行
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\suite.ps1 -CheckOnly

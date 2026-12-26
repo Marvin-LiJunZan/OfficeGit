@@ -2,7 +2,7 @@
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$version = '1.0.0'
+$version = '1.1.0'
 
 # 1. Build core DLL and CLI
 $binDir = Join-Path $repoRoot 'bin\release'
@@ -21,7 +21,7 @@ if (-not (Test-Path -LiteralPath $framework)) {
 }
 $csc = Join-Path $framework 'csc.exe'
 
-# 2. Build standalone graphical OfficeGit-1.0.0-Setup.exe with embedded resources
+# 2. Build standalone graphical OfficeGit-1.1.0-Setup.exe with embedded resources
 $setupExe = Join-Path $distDir "OfficeGit-$version-Setup.exe"
 $dllPath = Join-Path $binDir 'OfficeGit.dll'
 $cliPath = Join-Path $binDir 'officegit-cli.exe'
@@ -53,7 +53,7 @@ if ($LASTEXITCODE -ne 0) { throw 'OfficeGit-Setup.exe 编译失败。' }
 $verify = Start-Process -FilePath $setupExe -ArgumentList '/verify' -Wait -PassThru -WindowStyle Hidden
 if ($verify.ExitCode -ne 0) { throw 'OfficeGit-Setup.exe 自检失败。' }
 
-# 3. Build portable ZIP package (OfficeGit-1.0.0-windows.zip)
+# 3. Build portable ZIP package (OfficeGit-1.1.0-windows.zip)
 $stageZipDir = Join-Path $distDir 'zip_stage'
 if (Test-Path -LiteralPath $stageZipDir) { Remove-Item -LiteralPath $stageZipDir -Recurse -Force }
 New-Item -ItemType Directory -Path (Join-Path $stageZipDir 'bin') -Force | Out-Null

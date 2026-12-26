@@ -99,7 +99,7 @@ namespace OfficeGit
             throw new InvalidOperationException("未检测到 Git (git.exe)。请先安装 Git for Windows。");
         }
 
-        public static GitCmdResult RunGit(string workingDir, params string[] args)
+        private static ProcessStartInfo GitStart(string workingDir, params string[] args)
         {
             var gitExe = FindGitExecutable();
             var psi = new ProcessStartInfo();
@@ -126,7 +126,12 @@ namespace OfficeGit
             psi.EnvironmentVariables["GIT_TERMINAL_PROMPT"] = "0";
             psi.EnvironmentVariables["LC_ALL"] = "C.UTF-8";
 
-            using (var proc = Process.Start(psi))
+            return psi;
+        }
+
+        public static GitCmdResult RunGit(string workingDir, params string[] args)
+        {
+            using (var proc = Process.Start(GitStart(workingDir, args)))
             {
                 var stdout = proc.StandardOutput.ReadToEndAsync();
                 var stderr = proc.StandardError.ReadToEndAsync();
@@ -430,11 +435,12 @@ namespace OfficeGit
             if (info == null || info.CommitCount == 0) return list;
 
             var res = RunGit(info.ActiveRepoRoot,
-                "log", "-n", limit.ToString(),
+                "log", "--diff-filter=AMT", "-n", limit.ToString(),
                 "--date=format:%Y-%m-%d %H:%M",
                 "--pretty=format:%H%x09%h%x09%D%x09%an%x09%ad%x09%s",
                 "--", info.TrackedDocRelPath);
-            if (!res.Ok || String.IsNullOrEmpty(res.StdOut)) return list;
+            if (!res.Ok) throw new InvalidOperationException(res.StdErr);
+            if (String.IsNullOrEmpty(res.StdOut)) return list;
 
             foreach (var line in res.StdOut.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
@@ -456,72 +462,87 @@ namespace OfficeGit
         public static string ExtractCommitToTempFile(string docPath, string commitRef)
         {
             var info = ResolveWorkspace(docPath);
-            if (info == null || info.CommitCount == 0) return null;
+            return Extract(info, docPath, commitRef);
+        }
 
-            var ext = Path.GetExtension(docPath);
-            var tempDir = Path.Combine(BaseDataDir, "temp");
-            Directory.CreateDirectory(tempDir);
-            var outFile = Path.Combine(tempDir,
-                Path.GetFileNameWithoutExtension(docPath) + "_" + SanitizeRef(commitRef) + "_" + Guid.NewGuid().ToString("N").Substring(0, 6) + ext);
-
-            // Stream binary blob directly from git cat-file / show without text encoding corruption!
-            var gitExe = FindGitExecutable();
-            var spec = commitRef + ":" + info.TrackedDocRelPath.Replace('\\', '/');
-            var psi = new ProcessStartInfo
+        private static string Extract(GitWorkspaceInfo info, string path, string revision)
+        {
+            if (info == null || info.CommitCount == 0)
+                throw new InvalidOperationException("此文档还没有可读取的历史版本。");
+            if (revision != "HEAD" && !System.Text.RegularExpressions.Regex.IsMatch(revision ?? "", @"\A[0-9a-fA-F]{4,64}\z"))
+                throw new ArgumentException("请选择历史列表中的版本编号。");
+            var dir = Path.Combine(BaseDataDir, "temp");
+            Directory.CreateDirectory(dir);
+            var file = Path.Combine(dir, Guid.NewGuid().ToString("N") + Path.GetExtension(path));
+            var spec = revision + ":" + info.TrackedDocRelPath.Replace('\\','/');
+            try
             {
-                FileName = gitExe,
-                WorkingDirectory = info.ActiveRepoRoot,
-                Arguments = BuildArgumentString(new[] { "cat-file", "-p", spec }),
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using (var proc = Process.Start(psi))
-            {
-                using (var fs = new FileStream(outFile, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var proc = Process.Start(GitStart(info.ActiveRepoRoot, "cat-file", "blob", spec)))
+                using (var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    proc.StandardOutput.BaseStream.CopyTo(fs);
+                    var errors = proc.StandardError.ReadToEndAsync();
+                    var copy = proc.StandardOutput.BaseStream.CopyToAsync(output);
+                    if (!proc.WaitForExit(60000))
+                    {
+                        try { proc.Kill(); } catch (Exception) { }
+                        throw new TimeoutException("读取版本超时。");
+                    }
+                    copy.GetAwaiter().GetResult();
+                    if (proc.ExitCode != 0)
+                        throw new InvalidOperationException("无法读取版本 " + revision + "。 " + errors.Result.Trim());
                 }
-                proc.WaitForExit(20000);
-                if (proc.ExitCode != 0)
-                {
-                    try { File.Delete(outFile); } catch (Exception) { }
-                    return null;
-                }
+                return file;
             }
-            return outFile;
+            catch { DeleteTemporary(file); throw; }
+        }
+
+        private static void DeleteTemporary(string file)
+        {
+            if (String.IsNullOrEmpty(file)) return;
+            try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+
+        public static SemanticSnapshot Preview(string path, string revision)
+        {
+            string tmp = ExtractCommitToTempFile(path, revision);
+            try { return OpenXmlDiffEngine.InspectFile(tmp); }
+            finally { DeleteTemporary(tmp); }
+        }
+
+        public static void ExportVersion(string path, string revision, string destination)
+        {
+            if (String.Equals(Path.GetFullPath(path), Path.GetFullPath(destination), StringComparison.OrdinalIgnoreCase)
+                || !String.Equals(Path.GetExtension(path), Path.GetExtension(destination), StringComparison.OrdinalIgnoreCase))
+                throw new IOException("请选择同格式的新文件，不能覆盖当前文档。");
+            var tmp = ExtractCommitToTempFile(path, revision);
+            try { File.Copy(tmp, destination, false); }
+            finally { DeleteTemporary(tmp); }
         }
 
         public static SemanticDiffReport CompareWorkingWithCommit(string docPath, string commitRef)
         {
-            var oldTemp = ExtractCommitToTempFile(docPath, commitRef);
-            try
-            {
-                return OpenXmlDiffEngine.CompareFiles(oldTemp, docPath);
-            }
-            finally
-            {
-                if (!String.IsNullOrEmpty(oldTemp))
-                {
-                    try { File.Delete(oldTemp); } catch (Exception) { }
-                }
-            }
+            var info = ResolveWorkspace(docPath);
+            if (commitRef == "HEAD" && info != null && info.CommitCount == 0)
+                return OpenXmlDiffEngine.CompareFiles(null, docPath);
+            return CompareHistory(info, docPath, commitRef, null);
         }
 
         public static SemanticDiffReport CompareTwoCommits(string docPath, string olderRef, string newerRef)
         {
-            var oldTemp = ExtractCommitToTempFile(docPath, olderRef);
-            var newTemp = ExtractCommitToTempFile(docPath, newerRef);
+            return CompareHistory(ResolveWorkspace(docPath), docPath, olderRef, newerRef);
+        }
+
+        internal static SemanticDiffReport CompareHistory(GitWorkspaceInfo info, string docPath, string olderRef, string newerRef)
+        {
+            string before = null, after = null;
             try
             {
-                return OpenXmlDiffEngine.CompareFiles(oldTemp, newTemp);
+                before = Extract(info, docPath, olderRef);
+                if (newerRef == null) return OpenXmlDiffEngine.CompareFiles(before, docPath);
+                after = Extract(info, docPath, newerRef);
+                return OpenXmlDiffEngine.CompareFiles(before, after);
             }
-            finally
-            {
-                if (!String.IsNullOrEmpty(oldTemp)) { try { File.Delete(oldTemp); } catch (Exception) { } }
-                if (!String.IsNullOrEmpty(newTemp)) { try { File.Delete(newTemp); } catch (Exception) { } }
-            }
+            finally { DeleteTemporary(before); DeleteTemporary(after); }
         }
 
         public static List<string> ListBranches(string docPath)
@@ -553,26 +574,109 @@ namespace OfficeGit
                 throw new InvalidOperationException("创建分支失败: " + res.StdErr);
         }
 
-        // Must be invoked inside HostAdapter.ReplaceActiveDocumentSafely while Office has closed the file!
-        public static void OverwriteDocFromCommitWhileClosed(string docPath, string commitRef)
+        private const string RestorePrefix = "还原版本 [";
+
+        public static bool CanUndoRestore(IList<GitCommitEntry> entries)
         {
-            var extracted = ExtractCommitToTempFile(docPath, commitRef);
-            if (String.IsNullOrEmpty(extracted) || !File.Exists(extracted))
-                throw new InvalidOperationException("无法从版本 " + commitRef + " 提取该文档内容。");
+            return entries.Count >= 2 && entries[0].Subject.StartsWith(RestorePrefix, StringComparison.Ordinal)
+                && entries[0].Subject.EndsWith("还原前 " + entries[1].Hash, StringComparison.Ordinal);
+        }
+
+        private static string UndoRestoreStaging(GitWorkspaceInfo info)
+        {
+            // Only these paths were clean at entry. Keep unrelated staged work intact.
+            var rel = info.TrackedDocRelPath;
+            var paths = new List<string> { "restore", "--staged", "--", rel };
+            if (info.Mode == RepoTrackingMode.ShadowRepo) {
+                paths.Insert(2, "--worktree");
+                paths.Add(rel + ".semantic.md");
+            }
+            var result = RunGit(info.ActiveRepoRoot, paths.ToArray());
+            return result.Ok ? "" : " 请检查暂存区。" + result.StdErr;
+        }
+
+        // Called after the host has saved and released this document. Never move a branch pointer.
+        public static string RestoreClosed(string path, string revision, bool undo)
+        {
+            path = Path.GetFullPath(path);
+            var info = ResolveWorkspace(path);
+            if (info == null) throw new FileNotFoundException("未找到文档。", path);
+            using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+            var entries = ListCommits(info, Int32.MaxValue);
+            if (undo && !CanUndoRestore(entries)) throw new InvalidOperationException("最近一次文档提交不是可撤销的还原。");
+            if (undo && !String.IsNullOrEmpty(revision) && revision != entries[1].Hash)
+                throw new InvalidOperationException("还原记录已变化，请刷新后重试。");
+            var target = undo ? entries[1] : entries.SingleOrDefault(e =>
+                e.Hash.StartsWith(revision ?? "", StringComparison.OrdinalIgnoreCase) && (revision ?? "").Length >= 4);
+            if (target == null) throw new InvalidOperationException("所选版本不在当前文档的历史中。请刷新后重试。");
+            var root = info.ActiveRepoRoot;
+            var rel = info.TrackedDocRelPath;
+            var stage = info.Mode == RepoTrackingMode.ShadowRepo
+                ? RunGit(root, "diff", "--cached", "--quiet", "--", rel, rel + ".semantic.md")
+                : RunGit(root, "diff", "--cached", "--quiet", "--", rel);
+            if (!stage.Ok) throw new InvalidOperationException("该文档已有暂存修改，请先提交或取消暂存后还原。");
+            var temp = Extract(info, path, target.Hash);
+            string token = Guid.NewGuid().ToString("N");
+            string pending = Path.Combine(Path.GetDirectoryName(path), ".officegit-" + token + ".tmp");
+            string backup = pending + ".bak";
             try
             {
-                File.Copy(extracted, docPath, true);
-                var info = ResolveWorkspace(docPath);
-                if (info != null && info.Mode == RepoTrackingMode.ShadowRepo)
+                // Reject a missing payload (e.g. a Git LFS pointer) before replacing an Office document.
+                using (var zip = System.IO.Compression.ZipFile.OpenRead(temp)) {
+                    string ext = Path.GetExtension(path).ToLowerInvariant();
+                    string prefix = ext.StartsWith(".ppt") ? "ppt/" : ext.StartsWith(".xls") ? "xl/" :
+                        ext.StartsWith(".vsd") ? "visio/" : "word/";
+                    if (!zip.Entries.Any(e => e.FullName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+                        throw new InvalidDataException("所选版本与当前文档格式不符。");
+                }
+                if (FilesByteEqual(path, temp)) return "当前文件已与该版本一致。";
+                // Work from HEAD, not the shadow working file, which can be left dirty by a failed commit.
+                var previous = Extract(info, path, entries[0].Hash);
+                bool protect;
+                try { protect = !FilesByteEqual(previous, path); }
+                finally { DeleteTemporary(previous); }
+                if (protect) {
+                    try { CommitSnapshot(path, undo ? "撤销还原前自动保护快照" : "还原前自动保护快照"); }
+                    catch (Exception ex) {
+                        throw new IOException("保护快照未能提交，原稿未替换。" + ex.Message + UndoRestoreStaging(info), ex);
+                    }
+                }
+                var prior = ListCommits(info, 1).Single();
+                var verified = Extract(info, path, prior.Hash);
+                try
                 {
-                    var shadowFile = Path.Combine(info.ActiveRepoRoot, info.TrackedDocRelPath);
-                    File.Copy(extracted, shadowFile, true);
+                    if (!FilesByteEqual(path, verified))
+                        throw new InvalidOperationException("保护快照与当前文件不一致，已停止还原。");
+                }
+                finally { DeleteTemporary(verified); }
+
+                File.Copy(temp, pending, false);
+                File.Replace(pending, path, backup);
+                try
+                {
+                    // A writer may have changed the file while the protection snapshot was being checked.
+                    var saved = Extract(info, path, prior.Hash);
+                    try {
+                        if (!FilesByteEqual(backup, saved))
+                            throw new IOException("写入期间原稿已变化，请重新确认。");
+                    }
+                    finally { DeleteTemporary(saved); }
+                    string message = undo ? "撤销还原 · 恢复至 " + target.ShortHash :
+                        RestorePrefix + target.ShortHash + "] · 还原前 " + prior.Hash;
+                    var result = CommitSnapshot(path, message);
+                    DeleteTemporary(backup);
+                    return result;
+                }
+                catch (Exception ex)
+                {
+                    try { File.Replace(backup, path, null); }
+                    catch (Exception err) {
+                        throw new IOException("还原未完成，已保留原文件：" + backup, err);
+                    }
+                    throw new IOException("已恢复原稿。" + ex.Message + UndoRestoreStaging(info), ex);
                 }
             }
-            finally
-            {
-                try { File.Delete(extracted); } catch (Exception) { }
-            }
+            finally { DeleteTemporary(temp); DeleteTemporary(pending); }
         }
 
         public static void SwitchBranchWhileClosed(string docPath, string targetBranch)
@@ -636,14 +740,6 @@ namespace OfficeGit
                 if (File.Exists(shadowFile))
                     File.Copy(shadowFile, docPath, true);
             }
-        }
-
-        private static string SanitizeRef(string r)
-        {
-            var sb = new StringBuilder();
-            foreach (char c in (r ?? "HEAD"))
-                sb.Append(Char.IsLetterOrDigit(c) ? c : '_');
-            return sb.ToString();
         }
     }
 }

@@ -38,5 +38,8 @@ foreach ($brand in $hosts.Keys) {
     if ($tab.id -ne 'OfficeGitTab' -or $tab.label -ne $brand) {
         throw "Invalid Ribbon XML for $progId"
     }
+    foreach ($action in 'OnPreviewVersion','OnSemanticDiff','OnRestoreVersion','OnUndoRestore','OnExportVersion') {
+        if (!$ribbon.SelectSingleNode("//*[@onAction='$action']")) { throw "Missing $action in $progId" }
+    }
     Write-Host "Registration and ribbon verified for $progId"
 }

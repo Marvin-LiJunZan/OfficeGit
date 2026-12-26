@@ -23,11 +23,12 @@ jobs:
         shell: powershell
         run: |
           .\scripts\smoke_test.ps1 -Headless
+          .\scripts\test_history_pane.ps1
 
       - name: Verify installed payload and per-user COM registration
         shell: powershell
         run: |
-          $install = Start-Process -FilePath .\dist\OfficeGit-1.0.0-Setup.exe -ArgumentList '/silent' -PassThru -Wait -WindowStyle Hidden
+          $install = Start-Process -FilePath .\dist\OfficeGit-1.1.0-Setup.exe -ArgumentList '/silent' -PassThru -Wait -WindowStyle Hidden
           if ($install.ExitCode -ne 0) { throw "Installation failed" }
           $app = Join-Path $env:LOCALAPPDATA 'OfficeGit\app'
           foreach ($name in 'OfficeGit.dll','officegit-cli.exe') {

@@ -8,8 +8,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("OfficeGit Setup")]
 [assembly: AssemblyProduct("OfficeGit")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace OfficeGitSetup
 {
@@ -22,7 +22,7 @@ namespace OfficeGitSetup
 
         public SetupForm()
         {
-            Text = "OfficeGit 1.0.0  ·  PowerPoint / Excel / Visio";
+            Text = "OfficeGit 1.1.0  ·  PowerPoint / Excel / Visio";
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96,96);
             Size = new Size(580, 440);

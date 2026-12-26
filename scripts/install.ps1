@@ -60,8 +60,8 @@ if ($Uninstall) {
     exit 0
 }
 
-# Build first if binaries not present
-if (-not (Test-Path -LiteralPath (Join-Path $binDir 'OfficeGit.dll'))) {
+# A source checkout can contain stale binaries from an earlier release.
+if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'build.ps1')) {
     & (Join-Path $PSScriptRoot 'build.ps1')
 }
 
