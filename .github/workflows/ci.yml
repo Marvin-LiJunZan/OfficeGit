@@ -19,20 +19,23 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File .\scripts\package.ps1
 
-      - name: Verify Setup Payload & Semantic Diff Smoke Tests
+      - name: Test semantic diffs and Git snapshot isolation
         shell: powershell
         run: |
           .\scripts\smoke_test.ps1 -Headless
+
+      - name: Verify installed payload and per-user COM registration
+        shell: powershell
+        run: |
           $install = Start-Process -FilePath .\dist\OfficeGit-1.0.0-Setup.exe -ArgumentList '/silent' -PassThru -Wait -WindowStyle Hidden
           if ($install.ExitCode -ne 0) { throw "Installation failed" }
-          # Run COM activation + PPTX / VSDX OpenXML semantic diff smoke tests on headless runner
-          $cli = "$env:LOCALAPPDATA\OfficeGit\app\officegit-cli.exe"
-          if (-not (Test-Path $cli)) { throw "CLI not installed" }
-          foreach ($progId in @('PPTGit.Connect','ExcelGit.Connect','VisioGit.Connect')) {
-            $t = [Type]::GetTypeFromProgID($progId, $true)
-            $o = [Activator]::CreateInstance($t)
-            if ($o.GetCustomUI('Default') -notmatch 'OfficeGitTab') { throw "Invalid Ribbon XML for $progId" }
+          $app = Join-Path $env:LOCALAPPDATA 'OfficeGit\app'
+          foreach ($name in 'OfficeGit.dll','officegit-cli.exe') {
+            if ((Get-FileHash (Join-Path $app $name)).Hash -ne (Get-FileHash ".\bin\release\$name").Hash) {
+              throw "Installed file mismatch for $name"
+            }
           }
+          .\scripts\verify_registration.ps1
 
       - name: Upload Release Artifacts
         uses: actions/upload-artifact@v4
